@@ -66,11 +66,11 @@ class HomePage extends StatelessWidget {
     const SizedBox(height: 28),
     Container(
       padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF292B31), Color(0xFF17181C)], begin: Alignment.topRight, end: Alignment.bottomLeft), borderRadius: BorderRadius.circular(28), border: Border.all(color: red.withOpacity(.35))),
+      decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF292B31), Color(0xFF17181C)], begin: Alignment.topRight, end: Alignment.bottomLeft), borderRadius: BorderRadius.circular(28), border: Border.all(color: red.withValues(alpha: .35))),
       child: Column(children: [
         const Text('وضعیت اتصال', style: TextStyle(color: Colors.white70, fontSize: 15)),
         const SizedBox(height: 24),
-        Container(width: 176, height: 176, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: red.withOpacity(.28), width: 2), boxShadow: [BoxShadow(color: red.withOpacity(.12), blurRadius: 35, spreadRadius: 8)]), child: Container(margin: const EdgeInsets.all(13), decoration: BoxDecoration(shape: BoxShape.circle, color: const Color(0xFF24262C), border: Border.all(color: red, width: 2)), child: const Icon(Icons.power_settings_new_rounded, color: red, size: 72))),
+        Container(width: 176, height: 176, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: red.withValues(alpha: .28), width: 2), boxShadow: [BoxShadow(color: red.withValues(alpha: .12), blurRadius: 35, spreadRadius: 8)]), child: Container(margin: const EdgeInsets.all(13), decoration: BoxDecoration(shape: BoxShape.circle, color: const Color(0xFF24262C), border: Border.all(color: red, width: 2)), child: const Icon(Icons.power_settings_new_rounded, color: red, size: 72))),
         const SizedBox(height: 18),
         const Text('هنوز متصل نشده‌اید', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 19)),
         const SizedBox(height: 7),
