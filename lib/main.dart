@@ -5,7 +5,8 @@ void main() => runApp(const ClickBoxApp());
 
 const red = Color(0xFFE53935);
 const dark = Color(0xFF101114);
-
+const publicTop100Subscription =
+    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/mini.txt';
 class ClickBoxApp extends StatelessWidget {
   const ClickBoxApp({super.key});
 
@@ -57,6 +58,7 @@ class _MainShellState extends State<MainShell> {
     try {
       await vpn.initializeVless();
       if (mounted) setState(() => initialized = true);
+      await _loadPublicServers(silent: true);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -67,7 +69,61 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  Future<void> addLink(String input) async {
+  Future<void> _loadPublicServers({bool silent = false}) async {
+  if (busy) return;
+
+  if (mounted) setState(() => busy = true);
+
+  try {
+    final fetched = await FlutterVless.fetchSubscription(
+      Uri.parse(publicTop100Subscription),
+    );
+
+    if (!mounted) return;
+
+    final seen = profiles
+        .map((profile) => profile.getFullConfiguration())
+        .toSet();
+
+    var added = 0;
+
+    for (final profile in fetched) {
+      if (profiles.length >= 100) break;
+
+      if (seen.add(profile.getFullConfiguration())) {
+        profiles.add(profile);
+        added++;
+      }
+    }
+
+    setState(() {
+      if (profiles.isNotEmpty) {
+        selectedIndex =
+            selectedIndex.clamp(0, profiles.length - 1).toInt();
+      }
+      busy = false;
+      error = null;
+    });
+
+    if (!silent) {
+      _message(
+        '$added سرور دریافت شد؛ مجموع: ${profiles.length}',
+      );
+    }
+  } catch (e) {
+    if (mounted) {
+      setState(() {
+        busy = false;
+        error = 'دریافت خودکار سرورها ناموفق بود.';
+      });
+    }
+
+    if (!silent) {
+      _message('دریافت سرورها ناموفق بود: $e');
+    }
+  }
+
+Future<void> addLink(String input) async {
     final value = input.trim();
     if (value.isEmpty) return;
     try {
@@ -239,6 +295,7 @@ class _MainShellState extends State<MainShell> {
                     onSubmit: addSubscription,
                   ),
                   onPing: testPing,
+                  onRefresh: () => _loadPublicServers(),
                 ),
                 SettingsPage(initialized: initialized, error: error),
               ],
@@ -597,6 +654,7 @@ class ServersPage extends StatelessWidget {
     required this.onAddLink,
     required this.onAddSubscription,
     required this.onPing,
+    required this.onRefresh,
   });
 
   final List<FlutterVlessURL> profiles;
@@ -606,6 +664,7 @@ class ServersPage extends StatelessWidget {
   final VoidCallback onAddLink;
   final VoidCallback onAddSubscription;
   final Future<void> Function(int) onPing;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) => ListView(
@@ -621,8 +680,20 @@ class ServersPage extends StatelessWidget {
             style: TextStyle(color: Colors.grey),
           ),
           const SizedBox(height: 18),
-          Row(
-            children: [
+
+SizedBox(
+  width: double.infinity,
+  child: FilledButton.icon(
+    onPressed: busy ? null : onRefresh,
+    icon: const Icon(Icons.cloud_download_rounded),
+    label: const Text('دریافت و به‌روزرسانی ۱۰۰ سرور برتر'),
+  ),
+),
+
+const SizedBox(height: 12),
+
+Row(
+  children: [
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: onAddLink,
