@@ -122,6 +122,7 @@ class _MainShellState extends State<MainShell> {
       _message('دریافت سرورها ناموفق بود: $e');
     }
   }
+}
 
 Future<void> addLink(String input) async {
     final value = input.trim();
