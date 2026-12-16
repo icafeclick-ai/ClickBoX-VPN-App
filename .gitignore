@@ -12,3 +12,7 @@ build/
 android/.gradle/
 android/local.properties
 android/key.properties
+
+# IDE files
+.idea/
+*.iml

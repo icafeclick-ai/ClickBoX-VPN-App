@@ -1,145 +1,786 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_vless/flutter_vless.dart';
 
 void main() => runApp(const ClickBoxApp());
 
 const red = Color(0xFFE53935);
 const dark = Color(0xFF101114);
 
-class ClickBoxApp extends StatefulWidget {
+class ClickBoxApp extends StatelessWidget {
   const ClickBoxApp({super.key});
-  @override
-  State<ClickBoxApp> createState() => _ClickBoxAppState();
-}
 
-class _ClickBoxAppState extends State<ClickBoxApp> {
-  ThemeMode mode = ThemeMode.dark;
   @override
   Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false,
-    title: 'ClickBoX VPN',
-    themeMode: mode,
-    theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: red, brightness: Brightness.light), useMaterial3: true),
-    darkTheme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: red, brightness: Brightness.dark), scaffoldBackgroundColor: dark, useMaterial3: true),
-    home: MainShell(onTheme: () => setState(() => mode = mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark)),
-  );
+        debugShowCheckedModeBanner: false,
+        title: 'ClickBoX VPN',
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: red,
+            brightness: Brightness.dark,
+          ),
+          scaffoldBackgroundColor: dark,
+          useMaterial3: true,
+        ),
+        home: const MainShell(),
+      );
 }
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key, required this.onTheme});
-  final VoidCallback onTheme;
+  const MainShell({super.key});
+
   @override
   State<MainShell> createState() => _MainShellState();
 }
 
 class _MainShellState extends State<MainShell> {
+  late final FlutterVless vpn;
+  final List<FlutterVlessURL> profiles = [];
+  VlessStatus status = VlessStatus();
+  int selectedIndex = 0;
   int tab = 0;
+  bool initialized = false;
+  bool busy = false;
+  String? error;
+  int? pingMs;
+
+  @override
+  void initState() {
+    super.initState();
+    vpn = FlutterVless(onStatusChanged: (value) {
+      if (!mounted) return;
+      setState(() => status = value);
+    });
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await vpn.initializeVless();
+      if (mounted) setState(() => initialized = true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = 'راه‌اندازی موتور VPN ناموفق بود: $e';
+          initialized = false;
+        });
+      }
+    }
+  }
+
+  Future<void> addLink(String input) async {
+    final value = input.trim();
+    if (value.isEmpty) return;
+    try {
+      final parsed = FlutterVless.parseMany(value);
+      if (parsed.isEmpty) throw Exception('هیچ کانفیگ معتبری پیدا نشد.');
+      if (!mounted) return;
+      setState(() {
+        for (final item in parsed) {
+          if (!profiles.any((p) =>
+              p.getFullConfiguration() == item.getFullConfiguration())) {
+            profiles.add(item);
+          }
+        }
+        selectedIndex = profiles.length - 1;
+        error = null;
+      });
+      _message('${parsed.length} کانفیگ دریافت شد.');
+    } catch (e) {
+      _message('خطا در خواندن لینک: $e');
+    }
+  }
+
+  Future<void> addSubscription(String input) async {
+    final value = input.trim();
+    if (value.isEmpty) return;
+    try {
+      final uri = Uri.parse(value);
+      if (!uri.hasScheme || (uri.scheme != 'https' && uri.scheme != 'http')) {
+        throw const FormatException('آدرس اشتراک باید با http یا https شروع شود.');
+      }
+      setState(() => busy = true);
+      final fetched = await FlutterVless.fetchSubscription(uri);
+      if (!mounted) return;
+      setState(() {
+        profiles.addAll(fetched);
+        if (profiles.isNotEmpty) selectedIndex = profiles.length - 1;
+        busy = false;
+        error = null;
+      });
+      _message('${fetched.length} سرور از اشتراک اضافه شد.');
+    } catch (e) {
+      if (mounted) setState(() => busy = false);
+      _message('دریافت اشتراک ناموفق بود: $e');
+    }
+  }
+
+  Future<void> connect() async {
+    if (!initialized) {
+      _message('موتور VPN هنوز آماده نیست.');
+      return;
+    }
+    if (profiles.isEmpty) {
+      _message('ابتدا یک لینک یا اشتراک اضافه کن.');
+      setState(() => tab = 1);
+      return;
+    }
+    if (selectedIndex < 0 || selectedIndex >= profiles.length) return;
+
+    if (status.connectionState == VlessConnectionState.connected ||
+        status.connectionState == VlessConnectionState.connecting) {
+      await disconnect();
+      return;
+    }
+
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final allowed = await vpn.requestPermission();
+      if (!allowed) throw Exception('مجوز اتصال VPN صادر نشد.');
+      final profile = profiles[selectedIndex];
+      await vpn.startVless(
+        remark: profile.remark.isEmpty ? 'ClickBoX VPN' : profile.remark,
+        config: profile.getFullConfiguration(),
+        proxyOnly: false,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = 'اتصال برقرار نشد: $e');
+        _message('اتصال ناموفق بود: $e');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> disconnect() async {
+    setState(() => busy = true);
+    try {
+      await vpn.stopVless();
+    } catch (e) {
+      _message('قطع اتصال با خطا روبه‌رو شد: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> testPing(int index) async {
+    if (!initialized || index < 0 || index >= profiles.length) return;
+    setState(() => busy = true);
+    try {
+      final ms = await vpn.getServerDelay(
+        config: profiles[index].getFullConfiguration(),
+        url: 'https://www.google.com/generate_204',
+      );
+      if (mounted) {
+        setState(() {
+          pingMs = ms;
+          busy = false;
+        });
+        _message('پینگ سرور: ${ms}ms');
+      }
+    } catch (e) {
+      if (mounted) setState(() => busy = false);
+      _message('تست پینگ ناموفق بود: $e');
+    }
+  }
+
+  void _message(String value) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(value), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  @override
+  void dispose() {
+    // Native VPN sessions are not stopped automatically on widget disposal.
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => Directionality(
-    textDirection: TextDirection.rtl,
-    child: Scaffold(
-      body: SafeArea(child: IndexedStack(index: tab, children: const [HomePage(), ServersPage(), SettingsPage()])),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (v) => setState(() => tab = v),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_rounded), label: 'خانه'),
-          NavigationDestination(icon: Icon(Icons.public_rounded), label: 'سرورها'),
-          NavigationDestination(icon: Icon(Icons.settings_rounded), label: 'تنظیمات'),
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          body: SafeArea(
+            child: IndexedStack(
+              index: tab,
+              children: [
+                HomePage(
+                  status: status,
+                  initialized: initialized,
+                  busy: busy,
+                  selected: profiles.isEmpty
+                      ? null
+                      : profiles[selectedIndex.clamp(0, profiles.length - 1).toInt()],
+                  pingMs: pingMs,
+                  error: error,
+                  onConnect: connect,
+                ),
+                ServersPage(
+                  profiles: profiles,
+                  selectedIndex: selectedIndex,
+                  busy: busy,
+                  onSelect: (i) => setState(() {
+                    selectedIndex = i;
+                    pingMs = null;
+                  }),
+                  onAddLink: () => _showInput(
+                    title: 'افزودن لینک کانفیگ',
+                    hint: 'vless:// یا vmess:// یا trojan://',
+                    onSubmit: addLink,
+                    multiline: true,
+                  ),
+                  onAddSubscription: () => _showInput(
+                    title: 'افزودن لینک اشتراک',
+                    hint: 'https://example.com/subscription',
+                    onSubmit: addSubscription,
+                  ),
+                  onPing: testPing,
+                ),
+                SettingsPage(initialized: initialized, error: error),
+              ],
+            ),
+          ),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (value) => setState(() => tab = value),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.home_rounded),
+                label: 'خانه',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.public_rounded),
+                label: 'سرورها',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.settings_rounded),
+                label: 'تنظیمات',
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Future<void> _showInput({
+    required String title,
+    required String hint,
+    required Future<void> Function(String) onSubmit,
+    bool multiline = false,
+  }) async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          maxLines: multiline ? 5 : 2,
+          textDirection: TextDirection.ltr,
+          decoration: InputDecoration(
+            hintText: hint,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('انصراف'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('افزودن'),
+          ),
         ],
       ),
-    ),
-  );
+    );
+    controller.dispose();
+    if (value != null && value.trim().isNotEmpty) await onSubmit(value);
+  }
 }
 
 class HomePage extends StatelessWidget {
-  const HomePage({super.key});
+  const HomePage({
+    super.key,
+    required this.status,
+    required this.initialized,
+    required this.busy,
+    required this.selected,
+    required this.pingMs,
+    required this.error,
+    required this.onConnect,
+  });
+
+  final VlessStatus status;
+  final bool initialized;
+  final bool busy;
+  final FlutterVlessURL? selected;
+  final int? pingMs;
+  final String? error;
+  final Future<void> Function() onConnect;
+
+  String get stateText {
+    switch (status.connectionState) {
+      case VlessConnectionState.connected:
+        return 'متصل';
+      case VlessConnectionState.connecting:
+        return 'در حال اتصال';
+      case VlessConnectionState.disconnecting:
+        return 'در حال قطع اتصال';
+      case VlessConnectionState.disconnected:
+        return 'متصل نیست';
+      case VlessConnectionState.unknown:
+        return 'وضعیت نامشخص';
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(20), children: [
-    Row(children: [
-      Container(width: 48, height: 48, decoration: BoxDecoration(color: red, borderRadius: BorderRadius.circular(15)), child: const Icon(Icons.shield_rounded, color: Colors.white, size: 29)),
-      const SizedBox(width: 12),
-      const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('ClickBoX VPN', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-        Text('اتصال امن، ساده و سریع', style: TextStyle(color: Colors.grey)),
-      ])),
-    ]),
-    const SizedBox(height: 28),
-    Container(
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF292B31), Color(0xFF17181C)], begin: Alignment.topRight, end: Alignment.bottomLeft), borderRadius: BorderRadius.circular(28), border: Border.all(color: red.withValues(alpha: .35))),
-      child: Column(children: [
-        const Text('وضعیت اتصال', style: TextStyle(color: Colors.white70, fontSize: 15)),
-        const SizedBox(height: 24),
-        Container(width: 176, height: 176, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: red.withValues(alpha: .28), width: 2), boxShadow: [BoxShadow(color: red.withValues(alpha: .12), blurRadius: 35, spreadRadius: 8)]), child: Container(margin: const EdgeInsets.all(13), decoration: BoxDecoration(shape: BoxShape.circle, color: const Color(0xFF24262C), border: Border.all(color: red, width: 2)), child: const Icon(Icons.power_settings_new_rounded, color: red, size: 72))),
+  Widget build(BuildContext context) {
+    final connected =
+        status.connectionState == VlessConnectionState.connected;
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: red,
+                borderRadius: BorderRadius.circular(15),
+              ),
+              child: const Icon(
+                Icons.shield_rounded,
+                color: Colors.white,
+                size: 30,
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ClickBoX VPN',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+                  ),
+                  Text(
+                    'اتصال امن، ساده و سریع',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              initialized ? Icons.check_circle : Icons.hourglass_top,
+              color: initialized ? Colors.green : Colors.orange,
+            ),
+          ],
+        ),
+        const SizedBox(height: 28),
+        Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF292B31), Color(0xFF17181C)],
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+            ),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: red.withValues(alpha: .35)),
+          ),
+          child: Column(
+            children: [
+              const Text('وضعیت اتصال',
+                  style: TextStyle(color: Colors.white70, fontSize: 15)),
+              const SizedBox(height: 24),
+              Container(
+                width: 176,
+                height: 176,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: (connected ? Colors.green : red)
+                        .withValues(alpha: .35),
+                    width: 2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: (connected ? Colors.green : red)
+                          .withValues(alpha: .12),
+                      blurRadius: 35,
+                      spreadRadius: 8,
+                    ),
+                  ],
+                ),
+                child: Container(
+                  margin: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFF24262C),
+                    border: Border.all(
+                      color: connected ? Colors.green : red,
+                      width: 2,
+                    ),
+                  ),
+                  child: Icon(
+                    connected
+                        ? Icons.shield_rounded
+                        : Icons.power_settings_new_rounded,
+                    color: connected ? Colors.green : red,
+                    size: 72,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                stateText,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 19,
+                ),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                selected?.remark ?? 'ابتدا یک سرور انتخاب کن',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: busy || !initialized ? null : onConnect,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(connected
+                          ? Icons.stop_rounded
+                          : Icons.power_settings_new_rounded),
+                  label: Text(connected ? 'قطع اتصال' : 'اتصال VPN'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: connected ? Colors.green : red,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            Expanded(
+              child: StatCard(
+                icon: Icons.download_rounded,
+                title: 'دریافت',
+                value: _speed(status.downloadSpeed),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: StatCard(
+                icon: Icons.upload_rounded,
+                title: 'ارسال',
+                value: _speed(status.uploadSpeed),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: StatCard(
+                icon: Icons.timer_outlined,
+                title: 'مدت اتصال',
+                value: _duration(status.duration),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: StatCard(
+                icon: Icons.speed_rounded,
+                title: 'پینگ آخر',
+                value: pingMs == null ? '—' : '${pingMs}ms',
+              ),
+            ),
+          ],
+        ),
+        if (error != null) ...[
+          const SizedBox(height: 14),
+          Text(error!, style: const TextStyle(color: Colors.orangeAccent)),
+        ],
         const SizedBox(height: 18),
-        const Text('هنوز متصل نشده‌اید', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 19)),
-        const SizedBox(height: 7),
-        const Text('موتور اتصال VPN هنوز راه‌اندازی نشده است', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12)),
-        const SizedBox(height: 18),
-        SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () => showDialog(context: context, builder: (c) => AlertDialog(title: const Text('نسخه آزمایشی'), content: const Text('رابط کاربری آماده است؛ اتصال واقعی پس از افزودن موتور VPN فعال می‌شود.'), actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('متوجه شدم'))])), icon: const Icon(Icons.info_outline), label: const Text('آماده‌سازی اتصال'))),
-      ]),
-    ),
-    const SizedBox(height: 22),
-    const Row(children: [Expanded(child: StatCard(icon: Icons.download_rounded, title: 'دریافت', value: '—')), SizedBox(width: 12), Expanded(child: StatCard(icon: Icons.upload_rounded, title: 'ارسال', value: '—'))]),
-    const SizedBox(height: 18),
-    const Card(child: ListTile(leading: CircleAvatar(backgroundColor: Color(0x22E53935), child: Icon(Icons.public, color: red)), title: Text('سرور انتخاب‌شده'), subtitle: Text('انتخاب سرور در بخش سرورها'), trailing: Icon(Icons.chevron_left))),
-    const SizedBox(height: 18),
-    const Text('امنیت و حریم خصوصی', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-    const SizedBox(height: 8),
-    const Text('تا زمان فعال‌شدن موتور VPN، ترافیک اینترنت شما از این برنامه عبور نمی‌کند.', style: TextStyle(color: Colors.grey)),
-  ]);
+        const Text(
+          'ترافیک کل',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('دریافت: ${_bytes(status.download)}'),
+                ),
+                Expanded(
+                  child: Text('ارسال: ${_bytes(status.upload)}'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class StatCard extends StatelessWidget {
-  const StatCard({super.key, required this.icon, required this.title, required this.value});
+  const StatCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.value,
+  });
+
   final IconData icon;
   final String title;
   final String value;
+
   @override
-  Widget build(BuildContext context) => Card(child: Padding(padding: const EdgeInsets.all(16), child: Row(children: [Icon(icon, color: red), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Colors.grey)), Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))]))])));
+  Widget build(BuildContext context) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(icon, color: red),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: const TextStyle(color: Colors.grey)),
+                    Text(
+                      value,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
 }
 
 class ServersPage extends StatelessWidget {
-  const ServersPage({super.key});
-  @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(20), children: [
-    const Text('سرورها', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
-    const SizedBox(height: 6),
-    const Text('کشور و سرور دلخواهت را انتخاب کن', style: TextStyle(color: Colors.grey)),
-    const SizedBox(height: 20),
-    const ServerTile(flag: '🇩🇪', country: 'آلمان', city: 'فرانکفورت'),
-    const ServerTile(flag: '🇫🇷', country: 'فرانسه', city: 'پاریس'),
-    const ServerTile(flag: '🇺🇸', country: 'آمریکا', city: 'نیویورک'),
-    const ServerTile(flag: '🇬🇧', country: 'انگلستان', city: 'لندن'),
-    const ServerTile(flag: '🇸🇪', country: 'سوئد', city: 'استکهلم'),
-    const SizedBox(height: 16),
-    OutlinedButton.icon(onPressed: () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('مدیریت اشتراک در مرحله بعد اضافه می‌شود.'))), icon: const Icon(Icons.add_link), label: const Text('افزودن لینک اشتراک')),
-  ]);
-}
+  const ServersPage({
+    super.key,
+    required this.profiles,
+    required this.selectedIndex,
+    required this.busy,
+    required this.onSelect,
+    required this.onAddLink,
+    required this.onAddSubscription,
+    required this.onPing,
+  });
 
-class ServerTile extends StatelessWidget {
-  const ServerTile({super.key, required this.flag, required this.country, required this.city});
-  final String flag, country, city;
+  final List<FlutterVlessURL> profiles;
+  final int selectedIndex;
+  final bool busy;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onAddLink;
+  final VoidCallback onAddSubscription;
+  final Future<void> Function(int) onPing;
+
   @override
-  Widget build(BuildContext context) => Card(margin: const EdgeInsets.only(bottom: 10), child: ListTile(leading: Text(flag, style: const TextStyle(fontSize: 30)), title: Text(country, style: const TextStyle(fontWeight: FontWeight.bold)), subtitle: Text(city), trailing: const Icon(Icons.chevron_left)));
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'سرورها',
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'سرور موردنظرت را انتخاب یا کانفیگ جدید اضافه کن',
+            style: TextStyle(color: Colors.grey),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: onAddLink,
+                  icon: const Icon(Icons.add_link),
+                  label: const Text('لینک تکی'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: busy ? null : onAddSubscription,
+                  icon: const Icon(Icons.playlist_add),
+                  label: const Text('اشتراک'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          if (profiles.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(22),
+                child: Column(
+                  children: [
+                    Icon(Icons.cloud_download_outlined,
+                        size: 42, color: red),
+                    SizedBox(height: 10),
+                    Text('هنوز سروری اضافه نشده است'),
+                    SizedBox(height: 5),
+                    Text(
+                      'از دکمه‌های بالا لینک کانفیگ یا اشتراک را وارد کن.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            ...List.generate(profiles.length, (index) {
+              final profile = profiles[index];
+              final selected = index == selectedIndex;
+              return Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ListTile(
+                  onTap: () => onSelect(index),
+                  leading: CircleAvatar(
+                    backgroundColor: selected
+                        ? red.withValues(alpha: .2)
+                        : Colors.white10,
+                    child: Icon(
+                      selected ? Icons.check_circle : Icons.public,
+                      color: selected ? red : Colors.white70,
+                    ),
+                  ),
+                  title: Text(
+                    profile.remark.isEmpty ? 'سرور ${index + 1}' : profile.remark,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(profile.runtimeType.toString()),
+                  trailing: IconButton(
+                    tooltip: 'تست پینگ',
+                    onPressed: busy ? null : () => onPing(index),
+                    icon: const Icon(Icons.speed_rounded),
+                  ),
+                ),
+              );
+            }),
+        ],
+      );
 }
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({
+    super.key,
+    required this.initialized,
+    required this.error,
+  });
+
+  final bool initialized;
+  final String? error;
+
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(20), children: [
-    const Text('تنظیمات', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
-    const SizedBox(height: 18),
-    const Card(child: Column(children: [
-      ListTile(leading: Icon(Icons.language), title: Text('زبان برنامه'), subtitle: Text('فارسی')),
-      Divider(height: 1),
-      ListTile(leading: Icon(Icons.bolt), title: Text('انتخاب سریع‌ترین سرور'), subtitle: Text('پس از پیاده‌سازی تست پینگ فعال می‌شود')),
-      Divider(height: 1),
-      ListTile(leading: Icon(Icons.link), title: Text('مدیریت اشتراک‌ها'), subtitle: Text('در نسخه بعدی')),
-      Divider(height: 1),
-      ListTile(leading: Icon(Icons.info_outline), title: Text('درباره ClickBoX VPN'), subtitle: Text('نسخه اولیه رابط کاربری')),
-    ])),
-    const SizedBox(height: 12),
-    const Text('اتصال VPN واقعی هنوز در این نسخه پیاده‌سازی نشده است.', style: TextStyle(color: Colors.grey)),
-  ]);
+  Widget build(BuildContext context) => ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'تنظیمات',
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 18),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.language),
+                  title: const Text('زبان برنامه'),
+                  subtitle: const Text('فارسی'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.memory),
+                  title: const Text('موتور VPN'),
+                  subtitle: Text(
+                    initialized ? 'آماده به کار' : 'در حال راه‌اندازی یا ناموفق',
+                  ),
+                  trailing: Icon(
+                    initialized ? Icons.check_circle : Icons.warning_amber,
+                    color: initialized ? Colors.green : Colors.orange,
+                  ),
+                ),
+                const Divider(height: 1),
+                const ListTile(
+                  leading: Icon(Icons.info_outline),
+                  title: Text('درباره ClickBoX VPN'),
+                  subtitle: Text('نسخه آزمایشی موتور اتصال'),
+                ),
+              ],
+            ),
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            Text(error!, style: const TextStyle(color: Colors.orangeAccent)),
+          ],
+          const SizedBox(height: 12),
+          const Text(
+            'وضعیت متصل بودن در برنامه، از رویدادهای موتور VPN دریافت می‌شود. '
+            'دسترسی واقعی به اینترنت پس از آزمایش روی دستگاه تأیید خواهد شد.',
+            style: TextStyle(color: Colors.grey),
+          ),
+        ],
+      );
+}
+
+String _speed(int bytesPerSecond) {
+  if (bytesPerSecond < 1024) return '$bytesPerSecond B/s';
+  if (bytesPerSecond < 1024 * 1024) {
+    return '${(bytesPerSecond / 1024).toStringAsFixed(1)} KB/s';
+  }
+  return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(2)} MB/s';
+}
+
+String _bytes(int value) {
+  if (value < 1024) return '$value B';
+  if (value < 1024 * 1024) return '${(value / 1024).toStringAsFixed(1)} KB';
+  if (value < 1024 * 1024 * 1024) {
+    return '${(value / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  return '${(value / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+}
+
+String _duration(int seconds) {
+  final hours = seconds ~/ 3600;
+  final minutes = (seconds % 3600) ~/ 60;
+  final secs = seconds % 60;
+  if (hours > 0) return '${hours}h ${minutes}m';
+  if (minutes > 0) return '${minutes}m ${secs}s';
+  return '${secs}s';
 }
