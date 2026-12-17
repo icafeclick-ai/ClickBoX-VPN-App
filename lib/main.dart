@@ -223,6 +223,49 @@ Future<void> addLink(String input) async {
     }
   }
 
+Future<void> showVpnDiagnostics() async {
+  try {
+    final snapshot = await vpn.getProviderDebugSnapshot();
+
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('گزارش عیب‌یابی VPN'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              snapshot.isEmpty
+                  ? 'گزارشی از موتور VPN دریافت نشد.'
+                  : snapshot,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(
+                ClipboardData(text: snapshot),
+              );
+              if (dialogContext.mounted) {
+                Navigator.pop(dialogContext);
+              }
+            },
+            child: const Text('کپی گزارش'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('بستن'),
+          ),
+        ],
+      ),
+    );
+  } catch (e) {
+    _message('خطا در دریافت گزارش: $e');
+  }
+}
   Future<void> testPing(int index) async {
     if (!initialized || index < 0 || index >= profiles.length) return;
     setState(() => busy = true);
@@ -298,7 +341,7 @@ Future<void> addLink(String input) async {
                   onPing: testPing,
                   onRefresh: () => _loadPublicServers(),
                 ),
-                SettingsPage(initialized: initialized, error: error),
+                SettingsPage(initialized: initialized, error: error, onDiagnostics: showVpnDiagnostics),
               ],
             ),
           ),
@@ -770,14 +813,16 @@ Row(
 }
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({
+    const SettingsPage({
     super.key,
     required this.initialized,
     required this.error,
+    required this.onDiagnostics,
   });
 
   final bool initialized;
   final String? error;
+  final VoidCallback onDiagnostics;
 
   @override
   Widget build(BuildContext context) => ListView(
@@ -814,7 +859,14 @@ class SettingsPage extends StatelessWidget {
                   title: Text('درباره ClickBoX VPN'),
                   subtitle: Text('نسخه آزمایشی موتور اتصال'),
                 ),
-              ],
+const Divider(height: 1),
+ListTile(
+  leading: const Icon(Icons.bug_report, color: red),
+  title: const Text('گزارش عیب‌یابی VPN'),
+  subtitle: const Text('بررسی مشکل اتصال و اینترنت'),
+  trailing: const Icon(Icons.chevron_right),
+  onTap: onDiagnostics,
+),              ],
             ),
           ),
           if (error != null) ...[
