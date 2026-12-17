@@ -7,9 +7,10 @@ void main() => runApp(const ClickBoxApp());
 const red = Color(0xFFE53935);
 const dark = Color(0xFF101114);
 const publicTop100Subscription =
+    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt';
+
 const secondarySubscription =
     'https://sub.vlessfo.ru/vlessforu/working_configs.txt';
-    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/mini.txt';
 class ClickBoxApp extends StatelessWidget {
   const ClickBoxApp({super.key});
 
