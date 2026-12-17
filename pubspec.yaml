@@ -1,21 +1,30 @@
+
 name: clickbox_vpn
-description: ClickBoX VPN Android starter app.
+description: ClickBoX VPN
 publish_to: 'none'
+
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.0.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
 
-  flutter_vless: ^1.1.8+1
+  flutter_vless:
+    git:
+      url: https://github.com/XIIIFOX/flutter_vless.git
+      ref: 369900f8f02dfcf28a0e7bec67778673638c6387
+      path: packages/flutter_vless
+
   material_ui: any
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+
+  flutter_lints: any
 
 flutter:
   uses-material-design: true
