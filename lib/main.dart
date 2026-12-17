@@ -7,6 +7,8 @@ void main() => runApp(const ClickBoxApp());
 const red = Color(0xFFE53935);
 const dark = Color(0xFF101114);
 const publicTop100Subscription =
+const secondarySubscription =
+    'https://sub.vlessfo.ru/vlessforu/working_configs.txt';
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/mini.txt';
 class ClickBoxApp extends StatelessWidget {
   const ClickBoxApp({super.key});
@@ -70,15 +72,35 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  Future<void> _loadPublicServers({bool silent = false}) async {
+Future<void> _loadPublicServers({bool silent = false}) async {
   if (busy) return;
 
   if (mounted) setState(() => busy = true);
 
   try {
-    final fetched = await FlutterVless.fetchSubscription(
-      Uri.parse(publicTop100Subscription),
-    );
+    List<FlutterVlessURL> firstFetched = [];
+    List<FlutterVlessURL> secondFetched = [];
+
+    String? firstFailure;
+    String? secondFailure;
+
+    // دریافت اشتراک اول
+    try {
+      firstFetched = await FlutterVless.fetchSubscription(
+        Uri.parse(publicTop100Subscription),
+      );
+    } catch (e) {
+      firstFailure = e.toString();
+    }
+
+    // دریافت اشتراک دوم
+    try {
+      secondFetched = await FlutterVless.fetchSubscription(
+        Uri.parse(secondarySubscription),
+      );
+    } catch (e) {
+      secondFailure = e.toString();
+    }
 
     if (!mounted) return;
 
@@ -86,15 +108,65 @@ class _MainShellState extends State<MainShell> {
         .map((profile) => profile.getFullConfiguration())
         .toSet();
 
-    var added = 0;
+    var firstAdded = 0;
+    var secondAdded = 0;
 
-    for (final profile in fetched) {
-      if (profiles.length >= 100) break;
+    // اضافه کردن حداکثر ۱۰۰ کانفیگ از اشتراک اول
+    for (final profile in firstFetched) {
+      if (firstAdded >= 100) break;
 
       if (seen.add(profile.getFullConfiguration())) {
         profiles.add(profile);
-        added++;
+        firstAdded++;
       }
+    }
+
+    // تشخیص کشورهای مجاز از نام و پرچم سرور
+    bool isAllowedCountry(String remark) {
+      const flags = [
+        '🇩🇪',
+        '🇫🇷',
+        '🇺🇸',
+        '🇬🇧',
+        '🇸🇪',
+      ];
+
+      if (flags.any((flag) => remark.contains(flag))) {
+        return true;
+      }
+
+      final normalized = remark
+          .toLowerCase()
+          .replaceAll('_', ' ')
+          .replaceAll('|', ' ');
+
+      return RegExp(
+        r'\b(germany|deutschland|de|france|fr|'
+        r'united states|usa|us|united kingdom|uk|'
+        r'great britain|gb|sweden|sverige|se)\b',
+      ).hasMatch(normalized);
+    }
+
+    // اضافه کردن حداکثر ۱۰۰ کانفیگ از کشورهای انتخاب‌شده
+    for (final profile in secondFetched) {
+      if (secondAdded >= 100) break;
+
+      if (!isAllowedCountry(profile.remark)) continue;
+
+      if (seen.add(profile.getFullConfiguration())) {
+        profiles.add(profile);
+        secondAdded++;
+      }
+    }
+
+    final failures = <String>[];
+
+    if (firstFailure != null) {
+      failures.add('اشتراک اول: $firstFailure');
+    }
+
+    if (secondFailure != null) {
+      failures.add('اشتراک دوم: $secondFailure');
     }
 
     setState(() {
@@ -102,13 +174,18 @@ class _MainShellState extends State<MainShell> {
         selectedIndex =
             selectedIndex.clamp(0, profiles.length - 1).toInt();
       }
+
       busy = false;
-      error = null;
+      error = failures.isEmpty
+          ? null
+          : 'دریافت یکی از اشتراک‌ها ناموفق بود.';
     });
 
     if (!silent) {
       _message(
-        '$added سرور دریافت شد؛ مجموع: ${profiles.length}',
+        'اشتراک اول: $firstAdded | '
+        'اشتراک دوم: $secondAdded | '
+        'مجموع: ${profiles.length}',
       );
     }
   } catch (e) {
@@ -120,7 +197,7 @@ class _MainShellState extends State<MainShell> {
     }
 
     if (!silent) {
-      _message('دریافت سرورها ناموفق بود: $e');
+      _message('خطا در دریافت سرورها: $e');
     }
   }
 }
