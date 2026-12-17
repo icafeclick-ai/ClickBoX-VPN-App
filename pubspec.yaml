@@ -12,11 +12,12 @@ dependencies:
   flutter:
     sdk: flutter
 
+  
   flutter_vless:
     git:
       url: https://github.com/XIIIFOX/flutter_vless.git
-      ref: 369900f8f02dfcf28a0e7bec67778673638c6387
-      path: packages/flutter_vless
+      ref: 369900f8f02dfcf28a0a7bec67778673638c6387
+
 
   material_ui: any
 
