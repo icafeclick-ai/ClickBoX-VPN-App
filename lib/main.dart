@@ -891,7 +891,7 @@ class ServersPage extends StatelessWidget {
       final aOk = pa != null && pa >= 0;
       final bOk = pb != null && pb >= 0;
 
-      if (aOk && bOk) return pa!.compareTo(pb!);
+      if (aOk && bOk) return pa.compareTo(pb); 
       if (aOk) return -1;
       if (bOk) return 1;
       if (pa == -1 && pb != -1) return 1;
