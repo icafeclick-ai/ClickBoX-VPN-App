@@ -47,6 +47,9 @@ class _MainShellState extends State<MainShell> {
   bool busy = false;
   String? error;
   int? pingMs;
+  final Map<int, int> pingResults = {};
+  bool scanningPings = false;
+  int pingScanCompleted = 0;
 
   @override
   void initState() {
@@ -345,24 +348,100 @@ Future<void> showVpnDiagnostics() async {
     _message('خطا در دریافت گزارش: $e');
   }
 }
-  Future<void> testPing(int index) async {
-    if (!initialized || index < 0 || index >= profiles.length) return;
-    setState(() => busy = true);
+  Future<int> _measurePing(int index) async {
     try {
-      final ms = await vpn.getServerDelay(
+      return await vpn.getServerDelay(
         config: profiles[index].getFullConfiguration(),
         url: 'https://www.google.com/generate_204',
       );
-      if (mounted) {
-        setState(() {
-          pingMs = ms;
-          busy = false;
-        });
-        _message('پینگ سرور: ${ms}ms');
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  Future<void> testPing(int index) async {
+    if (!initialized ||
+        busy ||
+        index < 0 ||
+        index >= profiles.length) {
+      return;
+    }
+
+    if (status.connectionState == VlessConnectionState.connected ||
+        status.connectionState == VlessConnectionState.connecting) {
+      _message('برای تست دقیق پینگ، ابتدا VPN را قطع کن.');
+      return;
+    }
+
+    setState(() => busy = true);
+    final ms = await _measurePing(index);
+
+    if (!mounted) return;
+
+    setState(() {
+      pingResults[index] = ms;
+      if (selectedIndex == index) {
+        pingMs = ms >= 0 ? ms : null;
       }
-    } catch (e) {
-      if (mounted) setState(() => busy = false);
-      _message('تست پینگ ناموفق بود: $e');
+      busy = false;
+    });
+
+    _message(ms < 0 ? 'تست این سرور ناموفق بود.' : 'پینگ: ${ms}ms');
+  }
+
+  Future<void> testAllPings() async {
+    if (!initialized || busy || profiles.isEmpty) return;
+
+    if (status.connectionState == VlessConnectionState.connected ||
+        status.connectionState == VlessConnectionState.connecting) {
+      _message('برای تست دقیق همه سرورها، ابتدا VPN را قطع کن.');
+      return;
+    }
+
+    final total = profiles.length;
+
+    setState(() {
+      busy = true;
+      scanningPings = true;
+      pingScanCompleted = 0;
+      pingResults.clear();
+      pingMs = null;
+    });
+
+    // تست‌ها عمداً ترتیبی اجرا می‌شوند تا با موتور native تداخل نداشته باشند.
+    for (var index = 0; index < total; index++) {
+      final ms = await _measurePing(index);
+      if (!mounted) return;
+
+      setState(() {
+        pingResults[index] = ms;
+        pingScanCompleted = index + 1;
+      });
+    }
+
+    if (!mounted) return;
+
+    final successful = pingResults.entries
+        .where((entry) => entry.value >= 0)
+        .toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
+
+    setState(() {
+      scanningPings = false;
+      busy = false;
+      if (successful.isNotEmpty) {
+        selectedIndex = successful.first.key;
+        pingMs = successful.first.value;
+      }
+    });
+
+    if (successful.isEmpty) {
+      _message('هیچ سروری پاسخ نداد.');
+    } else {
+      _message(
+        'بهترین پینگ: ${successful.first.value}ms '
+        '— سرور برتر انتخاب شد؛ برای اتصال دکمه اتصال را بزن.',
+      );
     }
   }
 
@@ -404,7 +483,8 @@ Future<void> showVpnDiagnostics() async {
                   busy: busy,
                   onSelect: (i) => setState(() {
                     selectedIndex = i;
-                    pingMs = null;
+                    final value = pingResults[i];
+                    pingMs = value != null && value >= 0 ? value : null;
                   }),
                   onAddLink: () => _showInput(
                     title: 'افزودن لینک کانفیگ',
@@ -418,6 +498,10 @@ Future<void> showVpnDiagnostics() async {
                     onSubmit: addSubscription,
                   ),
                   onPing: testPing,
+                  pingResults: pingResults,
+                  scanningPings: scanningPings,
+                  pingScanCompleted: pingScanCompleted,
+                  onTestAll: testAllPings,
                   onRefresh: () => _loadPublicServers(),
                 ),
                 SettingsPage(initialized: initialized, error: error, onDiagnostics: showVpnDiagnostics),
@@ -777,6 +861,10 @@ class ServersPage extends StatelessWidget {
     required this.onAddLink,
     required this.onAddSubscription,
     required this.onPing,
+    required this.pingResults,
+    required this.scanningPings,
+    required this.pingScanCompleted,
+    required this.onTestAll,
     required this.onRefresh,
   });
 
@@ -787,108 +875,167 @@ class ServersPage extends StatelessWidget {
   final VoidCallback onAddLink;
   final VoidCallback onAddSubscription;
   final Future<void> Function(int) onPing;
+  final Map<int, int> pingResults;
+  final bool scanningPings;
+  final int pingScanCompleted;
+  final Future<void> Function() onTestAll;
   final Future<void> Function() onRefresh;
 
   @override
-  Widget build(BuildContext context) => ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const Text(
-            'سرورها',
-            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'سرور موردنظرت را انتخاب یا کانفیگ جدید اضافه کن',
-            style: TextStyle(color: Colors.grey),
-          ),
-          const SizedBox(height: 18),
+  Widget build(BuildContext context) {
+    // مرتب‌سازی فقط برای نمایش است؛ اندیس اصلی پروفایل‌ها تغییر نمی‌کند.
+    final orderedIndices = List<int>.generate(profiles.length, (i) => i);
+    orderedIndices.sort((a, b) {
+      final pa = pingResults[a];
+      final pb = pingResults[b];
+      final aOk = pa != null && pa >= 0;
+      final bOk = pb != null && pb >= 0;
 
-SizedBox(
-  width: double.infinity,
-  child: FilledButton.icon(
-    onPressed: busy ? null : onRefresh,
-    icon: const Icon(Icons.cloud_download_rounded),
-    label: const Text('دریافت و به‌روزرسانی ۱۰۰ سرور برتر'),
-  ),
-),
+      if (aOk && bOk) return pa!.compareTo(pb!);
+      if (aOk) return -1;
+      if (bOk) return 1;
+      if (pa == -1 && pb != -1) return 1;
+      if (pb == -1 && pa != -1) return -1;
+      return a.compareTo(b);
+    });
 
-const SizedBox(height: 12),
-
-Row(
-  children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: onAddLink,
-                  icon: const Icon(Icons.add_link),
-                  label: const Text('لینک تکی'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: busy ? null : onAddSubscription,
-                  icon: const Icon(Icons.playlist_add),
-                  label: const Text('اشتراک'),
-                ),
-              ),
-            ],
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          'سرورها',
+          style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'سرور موردنظرت را انتخاب یا کانفیگ جدید اضافه کن',
+          style: TextStyle(color: Colors.grey),
+        ),
+        const SizedBox(height: 18),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: busy ? null : onRefresh,
+            icon: const Icon(Icons.cloud_download_rounded),
+            label: const Text('دریافت و به‌روزرسانی سرورها'),
           ),
-          const SizedBox(height: 18),
-          if (profiles.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(22),
-                child: Column(
-                  children: [
-                    Icon(Icons.cloud_download_outlined,
-                        size: 42, color: red),
-                    SizedBox(height: 10),
-                    Text('هنوز سروری اضافه نشده است'),
-                    SizedBox(height: 5),
-                    Text(
-                      'از دکمه‌های بالا لینک کانفیگ یا اشتراک را وارد کن.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            ...List.generate(profiles.length, (index) {
-              final profile = profiles[index];
-              final selected = index == selectedIndex;
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ListTile(
-                  onTap: () => onSelect(index),
-                  leading: CircleAvatar(
-                    backgroundColor: selected
-                        ? red.withValues(alpha: .2)
-                        : Colors.white10,
-                    child: Icon(
-                      selected ? Icons.check_circle : Icons.public,
-                      color: selected ? red : Colors.white70,
-                    ),
-                  ),
-                  title: Text(
-                    profile.remark.isEmpty ? 'سرور ${index + 1}' : profile.remark,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Text(profile.runtimeType.toString()),
-                  trailing: IconButton(
-                    tooltip: 'تست پینگ',
-                    onPressed: busy ? null : () => onPing(index),
-                    icon: const Icon(Icons.speed_rounded),
-                  ),
-                ),
-              );
-            }),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: busy || profiles.isEmpty ? null : onTestAll,
+            icon: scanningPings
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.speed_rounded),
+            label: Text(
+              scanningPings
+                  ? 'در حال تست $pingScanCompleted از ${profiles.length}'
+                  : 'تست پینگ همه سرورها و انتخاب بهترین',
+            ),
+          ),
+        ),
+        if (scanningPings) ...[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: profiles.isEmpty
+                ? 0
+                : pingScanCompleted / profiles.length,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$pingScanCompleted از ${profiles.length} سرور بررسی شد',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.grey, fontSize: 12),
+          ),
         ],
-      );
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: busy ? null : onAddLink,
+                icon: const Icon(Icons.add_link),
+                label: const Text('لینک تکی'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: busy ? null : onAddSubscription,
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('اشتراک'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        if (profiles.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(22),
+              child: Column(
+                children: [
+                  Icon(Icons.cloud_download_outlined, size: 42, color: red),
+                  SizedBox(height: 10),
+                  Text('هنوز سروری اضافه نشده است'),
+                  SizedBox(height: 5),
+                  Text(
+                    'از دکمه‌های بالا لینک کانفیگ یا اشتراک را وارد کن.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          ...orderedIndices.map((index) {
+            final profile = profiles[index];
+            final selected = index == selectedIndex;
+            final measuredPing = pingResults[index];
+            final pingLabel = measuredPing == null
+                ? 'تست نشده'
+                : measuredPing < 0
+                    ? 'ناموفق'
+                    : '$measuredPing ms';
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                onTap: () => onSelect(index),
+                leading: CircleAvatar(
+                  backgroundColor:
+                      selected ? red.withValues(alpha: .2) : Colors.white10,
+                  child: Icon(
+                    selected ? Icons.check_circle : Icons.public,
+                    color: selected ? red : Colors.white70,
+                  ),
+                ),
+                title: Text(
+                  profile.remark.isEmpty
+                      ? 'سرور ${index + 1}'
+                      : profile.remark,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text('${profile.runtimeType} • پینگ: $pingLabel'),
+                trailing: IconButton(
+                  tooltip: 'تست پینگ',
+                  onPressed: busy ? null : () => onPing(index),
+                  icon: const Icon(Icons.speed_rounded),
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
 }
 
 class SettingsPage extends StatelessWidget {
