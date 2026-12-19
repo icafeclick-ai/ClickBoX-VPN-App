@@ -5,7 +5,8 @@ import 'package:flutter_vless/flutter_vless.dart';
 void main() => runApp(const ClickBoxApp());
 
 const red = Color(0xFFE53935);
-const dark = Color(0xFF101114);\nconst int maxConcurrentPingTests = 10;
+const dark = Color(0xFF101114);
+const int maxConcurrentPingTests = 10;
 const int maxExtraProfilesPerCuratedSource = 25;
 const publicTop100Subscription =
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt';
