@@ -14,7 +14,7 @@ dependencies:
 
   
   
-  flutter_vless: 1.1.8+1
+  flutter_vless:\n    git:\n      url: https://github.com/icafeclick-ai/flutter_vless.git\n      ref: main
 
 
 
