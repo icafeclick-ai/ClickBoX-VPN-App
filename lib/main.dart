@@ -60,10 +60,28 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
-    vpn = FlutterVless(onStatusChanged: (value) {
-      if (!mounted) return;
-      setState(() => status = value);
-    });
+    vpn = FlutterVless(
+      onStatusChanged: (value) {
+        if (!mounted) return;
+        setState(() => status = value);
+      },
+      // Native recovery keeps the VPN session alive across transient network
+      // failures and retries with capped exponential backoff.
+      options: const VlessOptions(
+        reconnect: ReconnectOptions(
+          initialDelay: Duration(seconds: 1),
+          maxDelay: Duration(seconds: 30),
+          maxAttempts: 0,
+        ),
+        protection: ProtectionOptions(
+          killSwitch: KillSwitchPolicy.required,
+        ),
+        diagnostics: DiagnosticsOptions(
+          maxBytes: 64 * 1024,
+          maxLines: 150,
+        ),
+      ),
+    );
     _initialize();
   }
 
@@ -472,28 +490,25 @@ Future<void> showVpnDiagnostics() async {
       pingMs = null;
     });
 
-    // حداکثر ۱۰ تست هم‌زمان؛ هر worker نتیجه را بلافاصله در UI ثبت می‌کند.
-    var nextIndex = 0;
-    Future<void> runWorker() async {
-      while (true) {
-        final index = nextIndex++;
-        if (index >= total) return;
+    // Explicit batches make concurrency unambiguous: every batch starts up
+    // to 10 platform calls before awaiting any result. Android executes these
+    // calls on its dedicated 10-thread pingExecutor.
+    for (var start = 0; start < total; start += maxConcurrentPingTests) {
+      final end = (start + maxConcurrentPingTests).clamp(0, total);
+      final batchIndices = List<int>.generate(end - start, (offset) => start + offset);
+      final batchResults = await Future.wait(
+        batchIndices.map((index) => _measurePing(index)),
+      );
 
-        final ms = await _measurePing(index);
-        if (!mounted) return;
+      if (!mounted) return;
 
-        setState(() {
-          pingResults[index] = ms;
+      setState(() {
+        for (var offset = 0; offset < batchIndices.length; offset++) {
+          pingResults[batchIndices[offset]] = batchResults[offset];
           pingScanCompleted++;
-        });
-      }
+        }
+      });
     }
-
-    final workerCount =
-        total < maxConcurrentPingTests ? total : maxConcurrentPingTests;
-    await Future.wait(
-      List.generate(workerCount, (_) => runWorker()),
-    );
 
     if (!mounted) return;
 
@@ -1010,7 +1025,7 @@ class ServersPage extends StatelessWidget {
                 : const Icon(Icons.speed_rounded),
             label: Text(
               scanningPings
-                  ? 'در حال تست $pingScanCompleted از ${profiles.length}'
+                  ? 'تست هم‌زمان گروهی: $pingScanCompleted از ${profiles.length}'
                   : 'تست پینگ همه سرورها و انتخاب بهترین',
             ),
           ),
