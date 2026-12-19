@@ -6,11 +6,16 @@ void main() => runApp(const ClickBoxApp());
 
 const red = Color(0xFFE53935);
 const dark = Color(0xFF101114);\nconst int maxConcurrentPingTests = 10;
+const int maxExtraProfilesPerCuratedSource = 25;
 const publicTop100Subscription =
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt';
 
 const secondarySubscription =
     'https://sub.vlessfo.ru/vlessforu/working_configs.txt';
+const curatedBestSubscription =
+    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt';
+const telegramCollectedSubscription =
+    'https://raw.githubusercontent.com/Idolvpn/Automate-V2ray-Config-Collector/main/configs/lite_mix_sub.txt';
 class ClickBoxApp extends StatelessWidget {
   const ClickBoxApp({super.key});
 
@@ -76,35 +81,40 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+Future<({List<FlutterVlessURL> profiles, String? error})>
+    _fetchSubscriptionSource(String source) async {
+  try {
+    return (
+      profiles: await FlutterVless.fetchSubscription(Uri.parse(source)),
+      error: null,
+    );
+  } catch (e) {
+    return (profiles: <FlutterVlessURL>[], error: e.toString());
+  }
+}
+
 Future<void> _loadPublicServers({bool silent = false}) async {
   if (busy) return;
 
   if (mounted) setState(() => busy = true);
 
   try {
-    List<FlutterVlessURL> firstFetched = [];
-    List<FlutterVlessURL> secondFetched = [];
+    // منابع مستقل هم‌زمان دریافت می‌شوند تا زمان شروع برنامه کمتر شود.
+    final sourceResults = await Future.wait([
+      _fetchSubscriptionSource(publicTop100Subscription),
+      _fetchSubscriptionSource(secondarySubscription),
+      _fetchSubscriptionSource(curatedBestSubscription),
+      _fetchSubscriptionSource(telegramCollectedSubscription),
+    ]);
 
-    String? firstFailure;
-    String? secondFailure;
-
-    // دریافت اشتراک اول
-    try {
-      firstFetched = await FlutterVless.fetchSubscription(
-        Uri.parse(publicTop100Subscription),
-      );
-    } catch (e) {
-      firstFailure = e.toString();
-    }
-
-    // دریافت اشتراک دوم
-    try {
-      secondFetched = await FlutterVless.fetchSubscription(
-        Uri.parse(secondarySubscription),
-      );
-    } catch (e) {
-      secondFailure = e.toString();
-    }
+    final firstFetched = sourceResults[0].profiles;
+    final secondFetched = sourceResults[1].profiles;
+    final curatedFetched = sourceResults[2].profiles;
+    final telegramFetched = sourceResults[3].profiles;
+    final firstFailure = sourceResults[0].error;
+    final secondFailure = sourceResults[1].error;
+    final curatedFailure = sourceResults[2].error;
+    final telegramFailure = sourceResults[3].error;
 
     if (!mounted) return;
 
@@ -114,6 +124,8 @@ Future<void> _loadPublicServers({bool silent = false}) async {
 
     var firstAdded = 0;
     var secondAdded = 0;
+    var curatedAdded = 0;
+    var telegramAdded = 0;
 
     // اضافه کردن حداکثر ۱۰۰ کانفیگ از اشتراک اول
     for (final profile in firstFetched) {
@@ -163,6 +175,26 @@ Future<void> _loadPublicServers({bool silent = false}) async {
       }
     }
 
+    // ۲۵ کانفیگ برتر از منبعی که روزانه بر اساس اندازه‌گیری رتبه‌بندی می‌شود.
+    for (final profile in curatedFetched) {
+      if (curatedAdded >= maxExtraProfilesPerCuratedSource) break;
+
+      if (seen.add(profile.getFullConfiguration())) {
+        profiles.add(profile);
+        curatedAdded++;
+      }
+    }
+
+    // ۲۵ کانفیگ از تجمیع‌کننده‌ای که منابع عمومی و کانال‌های تلگرام را بررسی می‌کند.
+    for (final profile in telegramFetched) {
+      if (telegramAdded >= maxExtraProfilesPerCuratedSource) break;
+
+      if (seen.add(profile.getFullConfiguration())) {
+        profiles.add(profile);
+        telegramAdded++;
+      }
+    }
+
     final failures = <String>[];
 
     if (firstFailure != null) {
@@ -171,6 +203,14 @@ Future<void> _loadPublicServers({bool silent = false}) async {
 
     if (secondFailure != null) {
       failures.add('اشتراک دوم: $secondFailure');
+    }
+
+    if (curatedFailure != null) {
+      failures.add('منبع منتخب وب: $curatedFailure');
+    }
+
+    if (telegramFailure != null) {
+      failures.add('منبع گردآوری تلگرام: $telegramFailure');
     }
 
     setState(() {
@@ -187,8 +227,10 @@ Future<void> _loadPublicServers({bool silent = false}) async {
 
     if (!silent) {
       _message(
-        'اشتراک اول: $firstAdded | '
-        'اشتراک دوم: $secondAdded | '
+        'منبع اول: $firstAdded | '
+        'منبع دوم: $secondAdded | '
+        'منتخب وب: $curatedAdded | '
+        'گردآوری تلگرام: $telegramAdded | '
         'مجموع: ${profiles.length}',
       );
     }
