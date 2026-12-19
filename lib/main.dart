@@ -60,10 +60,28 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
-    vpn = FlutterVless(onStatusChanged: (value) {
-      if (!mounted) return;
-      setState(() => status = value);
-    });
+    vpn = FlutterVless(
+      onStatusChanged: (value) {
+        if (!mounted) return;
+        setState(() => status = value);
+      },
+      // Native recovery keeps the VPN session alive across transient network
+      // failures and retries with capped exponential backoff.
+      options: const VlessOptions(
+        reconnect: ReconnectOptions(
+          initialDelay: Duration(seconds: 1),
+          maxDelay: Duration(seconds: 30),
+          maxAttempts: 0,
+        ),
+        protection: ProtectionOptions(
+          killSwitch: KillSwitchPolicy.required,
+        ),
+        diagnostics: DiagnosticsOptions(
+          maxBytes: 64 * 1024,
+          maxLines: 150,
+        ),
+      ),
+    );
     _initialize();
   }
 
