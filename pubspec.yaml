@@ -13,7 +13,7 @@ dependencies:
   flutter_vless:
     git:
       url: https://github.com/icafeclick-ai/flutter_vless.git
-      ref: codex/real-parallel-android-ping
+      ref: e2b2c8cd5bb6d616bf1bd27c3fc41744648a69cf
   material_ui: any
 
 dev_dependencies:
