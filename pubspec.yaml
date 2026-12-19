@@ -13,7 +13,7 @@ dependencies:
   flutter_vless:
     git:
       url: https://github.com/icafeclick-ai/flutter_vless.git
-      ref: main
+      ref: codex/remove-generated-windows-symlink
   material_ui: any
 
 dev_dependencies:
