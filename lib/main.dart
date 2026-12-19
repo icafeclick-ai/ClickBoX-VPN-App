@@ -5,7 +5,7 @@ import 'package:flutter_vless/flutter_vless.dart';
 void main() => runApp(const ClickBoxApp());
 
 const red = Color(0xFFE53935);
-const dark = Color(0xFF101114);
+const dark = Color(0xFF101114);\nconst int maxConcurrentPingTests = 10;
 const publicTop100Subscription =
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt';
 
@@ -213,17 +213,25 @@ Future<void> addLink(String input) async {
       final parsed = FlutterVless.parseMany(value);
       if (parsed.isEmpty) throw Exception('هیچ کانفیگ معتبری پیدا نشد.');
       if (!mounted) return;
+      var added = 0;
       setState(() {
+        final seen = profiles
+            .map((profile) => profile.getFullConfiguration())
+            .toSet();
         for (final item in parsed) {
-          if (!profiles.any((p) =>
-              p.getFullConfiguration() == item.getFullConfiguration())) {
+          if (seen.add(item.getFullConfiguration())) {
             profiles.add(item);
+            added++;
           }
         }
-        selectedIndex = profiles.length - 1;
+        if (added > 0) selectedIndex = profiles.length - 1;
         error = null;
       });
-      _message('${parsed.length} کانفیگ دریافت شد.');
+      _message(
+        added == 0
+            ? 'همه کانفیگ‌ها قبلاً اضافه شده‌اند.'
+            : '$added کانفیگ جدید اضافه شد.',
+      );
     } catch (e) {
       _message('خطا در خواندن لینک: $e');
     }
@@ -240,13 +248,26 @@ Future<void> addLink(String input) async {
       setState(() => busy = true);
       final fetched = await FlutterVless.fetchSubscription(uri);
       if (!mounted) return;
+      var added = 0;
       setState(() {
-        profiles.addAll(fetched);
-        if (profiles.isNotEmpty) selectedIndex = profiles.length - 1;
+        final seen = profiles
+            .map((profile) => profile.getFullConfiguration())
+            .toSet();
+        for (final profile in fetched) {
+          if (seen.add(profile.getFullConfiguration())) {
+            profiles.add(profile);
+            added++;
+          }
+        }
+        if (added > 0) selectedIndex = profiles.length - 1;
         busy = false;
         error = null;
       });
-      _message('${fetched.length} سرور از اشتراک اضافه شد.');
+      _message(
+        added == 0
+            ? 'کانفیگ جدیدی وجود نداشت؛ همه تکراری بودند.'
+            : '$added سرور جدید از اشتراک اضافه شد.',
+      );
     } catch (e) {
       if (mounted) setState(() => busy = false);
       _message('دریافت اشتراک ناموفق بود: $e');
@@ -408,16 +429,28 @@ Future<void> showVpnDiagnostics() async {
       pingMs = null;
     });
 
-    // تست‌ها عمداً ترتیبی اجرا می‌شوند تا با موتور native تداخل نداشته باشند.
-    for (var index = 0; index < total; index++) {
-      final ms = await _measurePing(index);
-      if (!mounted) return;
+    // حداکثر ۱۰ تست هم‌زمان؛ هر worker نتیجه را بلافاصله در UI ثبت می‌کند.
+    var nextIndex = 0;
+    Future<void> runWorker() async {
+      while (true) {
+        final index = nextIndex++;
+        if (index >= total) return;
 
-      setState(() {
-        pingResults[index] = ms;
-        pingScanCompleted = index + 1;
-      });
+        final ms = await _measurePing(index);
+        if (!mounted) return;
+
+        setState(() {
+          pingResults[index] = ms;
+          pingScanCompleted++;
+        });
+      }
     }
+
+    final workerCount =
+        total < maxConcurrentPingTests ? total : maxConcurrentPingTests;
+    await Future.wait(
+      List.generate(workerCount, (_) => runWorker()),
+    );
 
     if (!mounted) return;
 
@@ -440,7 +473,7 @@ Future<void> showVpnDiagnostics() async {
     } else {
       _message(
         'بهترین پینگ: ${successful.first.value}ms '
-        '— سرور برتر انتخاب شد؛ برای اتصال دکمه اتصال را بزن.',
+        '— سرور برتر به‌صورت خودکار انتخاب شد.',
       );
     }
   }
