@@ -1,9 +1,10 @@
-
 name: Build Android APK
 
 on:
   workflow_dispatch:
   push:
+    branches: [ main ]
+  pull_request:
     branches: [ main ]
 
 permissions:
@@ -32,13 +33,11 @@ jobs:
       - name: Install packages
         run: flutter pub get
 
-      
       - name: Prepare Android VPN
         run: dart run flutter_vless:setup --platform android --vpn
 
       - name: Check Android VPN setup
         run: dart run flutter_vless:doctor --platform android --vpn
-
 
       - name: Analyze
         run: flutter analyze
